@@ -273,6 +273,7 @@ unsigned long disableApAtMs = 0;
 bool bannerActive = false;
 unsigned long bannerUntilMs = 0;
 unsigned long lastWifiRetryMs = 0;
+unsigned long apScanHoldUntilMs = 0;
 bool timeSynced = false;
 bool fsReady = false;
 
@@ -2700,20 +2701,42 @@ void performOtaUpdate() {
 // WI-FI И ВСТРОЕННЫЙ ВЕБ-СЕРВЕР
 // ============================================================================
 
-void startApPortal() {
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(AP_SSID);
-  delay(80);
-  dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
+static void startWifiScanAsync() {
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
+    delay(20);
+  }
+  WiFi.scanDelete();
   WiFi.scanNetworks(true);
+  apScanHoldUntilMs = millis() + 25000UL;
+}
+
+static void wifiBeginWithSavedOrArgs(const char* ssid, const char* pass) {
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  if (pass && pass[0] != '\0') WiFi.begin(ssid, pass);
+  else WiFi.begin(ssid);
+}
+
+void startApPortal() {
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+  WiFi.softAP(AP_SSID);
+  delay(100);
+  dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
   apActive = true;
   transActive = false;
   currentScreen = SCREEN_AP_SETUP;
   screenNeedsFullRedraw = true;
+  startWifiScanAsync();
 }
 
 void onWifiConnected(unsigned long nowMs) {
   WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
   wifiConnected = true;
   configureNtp();
   nextOtaCheckMs = nowMs + OTA_FIRST_CHECK_DELAY_MS;
@@ -2727,7 +2750,7 @@ bool connectToSavedWifi(unsigned long timeoutMs) {
   if (savedSsid.length() == 0) return false;
 
   WiFi.mode(apActive ? WIFI_AP_STA : WIFI_STA);
-  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+  wifiBeginWithSavedOrArgs(savedSsid.c_str(), savedPass.c_str());
 
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - start) < timeoutMs) {
@@ -2895,15 +2918,15 @@ static void handleRouteMarkRead() {
 }
 
 static void handleRouteScan() {
+  apScanHoldUntilMs = millis() + 25000UL;
   if (server.hasArg("refresh")) {
-    WiFi.scanDelete();
-    WiFi.scanNetworks(true);
+    startWifiScanAsync();
     sendJsonStr(200, "{\"scanning\":true}");
     return;
   }
   int n = WiFi.scanComplete();
   if (n < 0) {
-    if (n == WIFI_SCAN_FAILED) WiFi.scanNetworks(true);
+    if (n != WIFI_SCAN_RUNNING) startWifiScanAsync();
     sendJsonStr(200, "{\"scanning\":true}");
     return;
   }
@@ -2911,12 +2934,18 @@ static void handleRouteScan() {
   jbuf[0] = '[';
   jbuf[1] = '\0';
   JsonBuf jb{jbuf, sizeof(jbuf), 1};
-  bool first = true;
-  for (int i = 0; i < n && i < 15; i++) {
+  char seen[15][33];
+  int seenCount = 0;
+  for (int i = 0; i < n && seenCount < 15; i++) {
     String ssid = WiFi.SSID(i);
     if (ssid.length() == 0) continue;
-    if (!first) jb.ch(',');
-    first = false;
+    bool dup = false;
+    for (int j = 0; j < seenCount; j++) {
+      if (strcmp(seen[j], ssid.c_str()) == 0) { dup = true; break; }
+    }
+    if (dup) continue;
+    copyCStr(seen[seenCount++], 33, ssid.c_str());
+    if (seenCount > 1) jb.ch(',');
     jb.ch('{');
     jb.strField("ssid", ssid.c_str(), false);
     jb.fmt(",\"rssi\":%d,\"open\":%s}",
@@ -2977,11 +3006,14 @@ static void handleRouteConnect() {
     return;
   }
   String passToTry = (newSsid == savedSsid && newPass.length() == 0) ? savedPass : newPass;
+  apScanHoldUntilMs = 0;
   WiFi.scanDelete();
   WiFi.mode(WIFI_AP_STA);
-  WiFi.begin(newSsid.c_str(), passToTry.c_str());
+  WiFi.disconnect(false, false);
+  delay(80);
+  wifiBeginWithSavedOrArgs(newSsid.c_str(), passToTry.c_str());
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 11000) {
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 16000) {
     renderBigHeartFrame(64, 38, millis());
     delay(30);
   }
@@ -2997,6 +3029,8 @@ static void handleRouteConnect() {
     disableApAtMs = millis() + 10000UL;
     showConnectedBanner(homeIp);
   } else {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
     wifiConnected = false;
     sendJsonStr(200, "{\"ok\":false}");
   }
@@ -3223,7 +3257,13 @@ void setup() {
   }
   loadSavedMessages();
 
-  WiFi.persistent(true);
+  // Включаем встроенную керамическую антенну Seeed Studio XIAO ESP32-C6 (RF switch)
+  pinMode(3, OUTPUT);
+  digitalWrite(3, LOW);
+  pinMode(14, OUTPUT);
+  digitalWrite(14, LOW);
+
+  WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
 
   if (savedSsid.length() > 0) {
@@ -3273,9 +3313,11 @@ void loop() {
         WiFi.enableAP(false);
         apActive = false;
         beginPageTransition(SCREEN_TIMER);
-      } else if (nowMs - lastWifiRetryMs > 15000UL) {
+      } else if ((long)(nowMs - apScanHoldUntilMs) >= 0 &&
+                 WiFi.scanComplete() != WIFI_SCAN_RUNNING &&
+                 (nowMs - lastWifiRetryMs > 30000UL)) {
         lastWifiRetryMs = nowMs;
-        WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+        wifiBeginWithSavedOrArgs(savedSsid.c_str(), savedPass.c_str());
       }
     } else if (!apActive) {
       if (nowConn != wifiConnected) {
@@ -3285,7 +3327,7 @@ void loop() {
       }
       if (!nowConn && (nowMs - lastWifiRetryMs > 15000UL)) {
         lastWifiRetryMs = nowMs;
-        WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+        wifiBeginWithSavedOrArgs(savedSsid.c_str(), savedPass.c_str());
       }
       if (nowConn && !bannerActive) {
         if ((long)(nowMs - nextNtfyPollMs) >= 0) {
