@@ -3008,7 +3008,8 @@ static void handleRouteConnect() {
   String passToTry = (newSsid == savedSsid && newPass.length() == 0) ? savedPass : newPass;
   apScanHoldUntilMs = 0;
   WiFi.scanDelete();
-  WiFi.mode(WIFI_AP_STA);
+  if (apActive) WiFi.mode(WIFI_AP_STA);
+  else WiFi.mode(WIFI_STA);
   WiFi.disconnect(false, false);
   delay(80);
   wifiBeginWithSavedOrArgs(newSsid.c_str(), passToTry.c_str());
@@ -3029,12 +3030,18 @@ static void handleRouteConnect() {
     disableApAtMs = millis() + 10000UL;
     showConnectedBanner(homeIp);
   } else {
-    WiFi.setAutoReconnect(false);
-    WiFi.disconnect(false, false);
     wifiConnected = false;
     sendJsonStr(200, "{\"ok\":false}");
+    if (apActive) {
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect(false, false);
+    } else if (savedSsid.length() > 0) {
+      wifiBeginWithSavedOrArgs(savedSsid.c_str(), savedPass.c_str());
+    }
   }
 }
+
+static void handleRouteFavicon() { server.send(204, "text/plain", ""); }
 
 static void handleRouteCaptive() {
   server.sendHeader("Location", "http://192.168.4.1/", true);
@@ -3063,6 +3070,7 @@ static const WebRouteDef WEB_ROUTES[] = {
   {"/api/ota_check", HTTP_POST, handleRouteOtaCheck},
   {"/api/ota_status", HTTP_GET, handleRouteOtaStatus},
   {"/api/connect", HTTP_POST, handleRouteConnect},
+  {"/favicon.ico", HTTP_GET, handleRouteFavicon},
   {"/generate_204", HTTP_GET, handleRouteCaptive},
   {"/hotspot-detect.html", HTTP_GET, handleRouteCaptive},
   {"/ncsi.txt", HTTP_GET, handleRouteCaptive},
