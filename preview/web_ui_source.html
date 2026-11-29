@@ -1358,8 +1358,24 @@
           alertBox.textContent = 'Не удалось подключиться. Проверь пароль от Wi-Fi и попробуй ещё раз.';
         }
       } catch (e) {
-        alertBox.className = 'alert ok';
-        alertBox.innerHTML = 'Настройки сохранены. Новый адрес страницы отобразится на экране устройства.';
+        try {
+          await new Promise(r => setTimeout(r, 1500));
+          const stRes = await fetch('/api/status');
+          const st = await stRes.json();
+          if (st && st.connected) {
+            alertBox.className = 'alert ok';
+            alertBox.innerHTML =
+              `Сеть <b>${escapeHtml(ssid)}</b> и пароль сохранены.<br>` +
+              `Открой в домашней сети:<br><a class="ip-chip" href="http://${st.ip}">http://${st.ip}</a>`;
+            setTimeout(loadStatus, 1500);
+          } else {
+            alertBox.className = 'alert err';
+            alertBox.textContent = 'Не удалось подключиться. Проверь пароль от Wi-Fi и попробуй ещё раз.';
+          }
+        } catch (e2) {
+          alertBox.className = 'alert ok';
+          alertBox.innerHTML = 'Связь с точкой доступа прервалась при подключении. Если на экране станции появился домашний IP — подключись к нему; если осталась сеть «love» — переподключись и проверь пароль.';
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = 'Подключить к Wi-Fi';
