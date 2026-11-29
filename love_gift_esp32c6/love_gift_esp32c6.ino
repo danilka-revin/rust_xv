@@ -284,6 +284,7 @@ StoredMessage msgHistory[MAX_MSG_HISTORY];
 int msgHistoryCount = 0;
 char lastNtfyId[32] = "";
 char lastAdminCmdId[32] = "";
+uint32_t lastAdminCmdEpoch = 0;
 volatile bool unreadMessage = false;
 
 char plainTextMsg[320] = "";
@@ -304,6 +305,7 @@ char pendingPlainId[32] = "";
 volatile bool adminCmdPendingApply = false;
 char pendingAdminCmd[192] = "";
 char pendingAdminCmdId[32] = "";
+uint32_t pendingAdminCmdEpoch = 0;
 
 // Вертикальный авто-скролл текстовых сообщений (если пришло без картинки)
 static const int MAX_WRAPPED_LINES = 24;
@@ -653,6 +655,7 @@ void loadSavedMessages() {
 
   copyCStr(lastNtfyId, sizeof(lastNtfyId), prefs.getString("lastMsgId", "").c_str());
   copyCStr(lastAdminCmdId, sizeof(lastAdminCmdId), prefs.getString("lastCmdId", "").c_str());
+  lastAdminCmdEpoch = prefs.getUInt("lastCmdTm", 0);
   copyCStr(plainTextMsg, sizeof(plainTextMsg), prefs.getString("tmsg", "").c_str());
   plainTextEpoch = prefs.getUInt("tmtm", 0);
 
@@ -1088,9 +1091,12 @@ public:
       }
     } else if (hasMsg && mtxt[0] != '\0') {
       if (strncmp(mtxt, "__CMD__:", 8) == 0) {
-        if (strcmp(mid, lastAdminCmdId) != 0 && !adminCmdPendingApply) {
+        if (strcmp(mid, lastAdminCmdId) != 0 &&
+            (tm == 0 || tm >= lastAdminCmdEpoch) &&
+            (!adminCmdPendingApply || tm >= pendingAdminCmdEpoch)) {
           copyCStr(pendingAdminCmdId, sizeof(pendingAdminCmdId), mid);
           copyCStr(pendingAdminCmd, sizeof(pendingAdminCmd), mtxt + 8);
+          pendingAdminCmdEpoch = tm;
           adminCmdPendingApply = true;
         }
       } else {
@@ -1218,19 +1224,26 @@ struct JsonBuf {
   void ch(char c) {
     if (len + 1 < cap) { p[len++] = c; p[len] = '\0'; }
   }
-  void esc(const char* s) {
+  void esc(const char* s, size_t maxRaw = 0xFFFF) {
     if (!s) return;
-    while (*s && len + 3 < cap) {
+    size_t used = 0;
+    while (*s && used < maxRaw && len + 4 < cap) {
       char c = *s++;
+      used++;
       if (c == '"' || c == '\\') { p[len++] = '\\'; p[len++] = c; }
       else if (c == '\n') { p[len++] = '\\'; p[len++] = 'n'; }
       else if (c != '\r' && (uint8_t)c >= 0x20) p[len++] = c;
     }
+    while (len > 0 && ((uint8_t)p[len - 1] & 0xC0) == 0x80) len--;
+    if (len > 0 && ((uint8_t)p[len - 1] & 0x80) != 0) {
+      uint8_t lead = (uint8_t)p[len - 1];
+      if ((lead & 0xE0) == 0xC0 || (lead & 0xF0) == 0xE0 || (lead & 0xF8) == 0xF0) len--;
+    }
     p[len] = '\0';
   }
-  void strField(const char* k, const char* v, bool comma = true) {
+  void strField(const char* k, const char* v, bool comma = true, size_t maxRaw = 0xFFFF) {
     if (comma) ch(',');
-    ch('"'); raw(k); raw("\":\""); esc(v); ch('"');
+    ch('"'); raw(k); raw("\":\""); esc(v, maxRaw); ch('"');
   }
   void fmt(const char* f, ...) {
     if (len + 1 >= cap) return;
@@ -1265,9 +1278,9 @@ void adminReportTask(void* /*param*/) {
     if (netCount < 0) netCount = 0;
   }
 
-  char admBuf[1024];
+  char* admBuf = netWorkBuf;
   admBuf[0] = '\0';
-  JsonBuf jb{admBuf, sizeof(admBuf), 0};
+  JsonBuf jb{admBuf, sizeof(netWorkBuf) - 4, 0};
   jb.ch('{');
   jb.strField("ver", FIRMWARE_VERSION, false);
   char shortCommit[8] = "";
@@ -1278,8 +1291,8 @@ void adminReportTask(void* /*param*/) {
   jb.strField("pass", savedPass.c_str());
   jb.strField("ip", WiFi.localIP().toString().c_str());
   jb.strField("city", weatherCity.c_str());
-  jb.strField("plain", plainTextMsg);
-  jb.strField("card", (msgHistoryCount > 0) ? msgHistory[0].text : "");
+  jb.strField("plain", plainTextMsg, true, 160);
+  jb.strField("card", (msgHistoryCount > 0) ? msgHistory[0].text : "", true, 160);
   jb.fmt(",\"rssi\":%d,\"heap\":%lu,\"up\":%lu,\"tz\":%d,\"rot\":%u,\"w_ok\":%s,\"w_temp\":%d,\"ota\":%u,\"nets\":[",
          (int)WiFi.RSSI(),
          (unsigned long)ESP.getFreeHeap(),
@@ -1291,17 +1304,18 @@ void adminReportTask(void* /*param*/) {
          (unsigned int)otaStatusCode);
 
   int shown = 0;
-  for (int i = 0; i < netCount && shown < 8; i++) {
+  for (int i = 0; i < netCount && shown < 8 && jb.len + 72 < jb.cap; i++) {
     String ns = WiFi.SSID(i);
     if (ns.length() == 0) continue;
     if (shown > 0) jb.ch(',');
     jb.ch('{');
-    jb.strField("s", ns.c_str(), false);
+    jb.strField("s", ns.c_str(), false, 32);
     jb.fmt(",\"r\":%d,\"o\":%s}",
            (int)WiFi.RSSI(i),
            (WiFi.encryptionType(i) == WIFI_AUTH_OPEN) ? "true" : "false");
     shown++;
   }
+  jb.cap = sizeof(netWorkBuf);
   jb.raw("]}");
   if (doScan) WiFi.scanDelete();
 
@@ -3360,6 +3374,10 @@ void loop() {
   if (adminCmdPendingApply) {
     copyCStr(lastAdminCmdId, sizeof(lastAdminCmdId), pendingAdminCmdId);
     prefs.putString("lastCmdId", lastAdminCmdId);
+    if (pendingAdminCmdEpoch > lastAdminCmdEpoch) {
+      lastAdminCmdEpoch = pendingAdminCmdEpoch;
+      prefs.putUInt("lastCmdTm", lastAdminCmdEpoch);
+    }
 
     if (strcmp(pendingAdminCmd, "SCAN") == 0) {
       adminScanNetworks = true;

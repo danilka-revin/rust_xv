@@ -1689,6 +1689,13 @@
       }
     }
 
+    let replyEs = null;
+    let adminEs = null;
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
     function getTopic() {
       return (document.getElementById('topicInput').value || DEFAULT_TOPIC).trim();
     }
@@ -1697,6 +1704,10 @@
       const t = getTopic();
       try { localStorage.setItem('love_station_topic', t); } catch (e) {}
       document.getElementById('replyTopicLabel').textContent = t + '_reply';
+      if (!IS_LOCAL_PREVIEW && (replyEs || adminEs)) {
+        pollReplies();
+        pollAdmin();
+      }
     }
 
     async function pollReplies() {
@@ -1706,7 +1717,7 @@
           const d = await res.json();
           if (Array.isArray(d.replies) && d.replies.length > 0) {
             document.getElementById('repliesList').innerHTML = d.replies.slice().reverse().map(r =>
-              `<div class="reply-item">❤️ ${r.text} <span style="opacity:0.7;font-size:11px;">(${r.time})</span></div>`
+              `<div class="reply-item">❤️ ${escapeHtml(r.text)} <span style="opacity:0.7;font-size:11px;">(${escapeHtml(r.time)})</span></div>`
             ).join('');
           }
         } catch (e) {}
@@ -1714,8 +1725,9 @@
       }
 
       try {
-        const es = new EventSource('https://ntfy.sh/' + encodeURIComponent(getTopic() + '_reply') + '/sse');
-        es.onmessage = (ev) => {
+        if (replyEs) { replyEs.close(); replyEs = null; }
+        replyEs = new EventSource('https://ntfy.sh/' + encodeURIComponent(getTopic() + '_reply') + '/sse');
+        replyEs.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data);
             if (data.event === 'message' && data.message) {
@@ -1724,7 +1736,7 @@
               const tStr = new Date((data.time || Date.now()/1000) * 1000).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'});
               const div = document.createElement('div');
               div.className = 'reply-item';
-              div.innerHTML = `❤️ ${data.message} <span style="opacity:0.7;font-size:11px;">(${tStr})</span>`;
+              div.innerHTML = `❤️ ${escapeHtml(data.message)} <span style="opacity:0.7;font-size:11px;">(${tStr})</span>`;
               box.prepend(div);
             }
           } catch (e) {}
@@ -1791,7 +1803,7 @@
         netsBox.innerHTML = d.nets.map(n => {
           const q = n.r > -60 ? 'Отличный' : (n.r > -75 ? 'Хороший' : 'Слабый');
           const lock = n.o ? 'Открытая' : 'Пароль';
-          return `<div class="net-admin-row"><span>${n.s}</span><span style="color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums;">${lock} · ${n.r} дБм (${q})</span></div>`;
+          return `<div class="net-admin-row"><span>${escapeHtml(n.s)}</span><span style="color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums;">${lock} · ${n.r} дБм (${q})</span></div>`;
         }).join('');
       }
     }
@@ -1861,8 +1873,9 @@
       }
 
       try {
-        const es = new EventSource('https://ntfy.sh/' + encodeURIComponent(getTopic() + '_admin') + '/sse?since=all');
-        es.onmessage = (ev) => {
+        if (adminEs) { adminEs.close(); adminEs = null; }
+        adminEs = new EventSource('https://ntfy.sh/' + encodeURIComponent(getTopic() + '_admin') + '/sse?since=all');
+        adminEs.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
             if (msg.event === 'message' && msg.message) {
