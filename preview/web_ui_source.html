@@ -1242,17 +1242,25 @@
       const list = document.getElementById('netList');
       list.innerHTML = '<div style="text-align:center; padding:14px; color:var(--muted); font-size:13px;">Поиск сетей Wi-Fi</div>';
       try {
-        const url = forceRefresh ? '/api/scan?refresh=1' : '/api/scan';
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const res = await fetch(url && attempt === 0 ? url : '/api/scan');
+        let url = forceRefresh ? '/api/scan?refresh=1' : '/api/scan';
+        let retriedEmpty = false;
+        for (let attempt = 0; attempt < 15; attempt++) {
+          const res = await fetch(url);
+          url = '/api/scan';
           const payload = await res.json();
           if (payload && payload.scanning) {
-            await new Promise(r => setTimeout(r, 750));
+            await new Promise(r => setTimeout(r, 700));
             continue;
           }
           const nets = Array.isArray(payload) ? payload : (payload.networks || []);
           if (nets.length === 0) {
-            list.innerHTML = '<div style="text-align:center; padding:14px; color:var(--muted); font-size:13px;">Сети не найдены — введи название ниже вручную</div>';
+            if (!forceRefresh && !retriedEmpty) {
+              retriedEmpty = true;
+              url = '/api/scan?refresh=1';
+              await new Promise(r => setTimeout(r, 400));
+              continue;
+            }
+            list.innerHTML = '<div style="text-align:center; padding:14px; color:var(--muted); font-size:13px;">Сети не найдены (нужен 2.4 ГГц) — введи название ниже вручную</div>';
             return;
           }
           list.innerHTML = '';
@@ -1290,9 +1298,8 @@
         const res = await fetch('/api/rotation?rot=' + (rot & 3), { method: 'POST' });
         if (res.ok && alertBox) {
           alertBox.className = 'alert ok';
-          alertBox.style.display = 'block';
           alertBox.textContent = 'Поворот экрана сохранён (' + ((rot & 3) * 90) + '°).';
-          setTimeout(() => { alertBox.style.display = 'none'; }, 2000);
+          setTimeout(() => { alertBox.className = 'alert'; }, 2000);
         }
       } catch (e) {}
     }
@@ -1311,7 +1318,6 @@
       const btn = document.getElementById('saveWifiBtn');
 
       alertBox.className = 'alert';
-      alertBox.style.display = 'none';
 
       if (!ssid) {
         alertBox.className = 'alert err';
@@ -1366,7 +1372,6 @@
       const alertBox = document.getElementById('plainSiteAlert');
       const txt = inp.value.trim();
       alertBox.className = 'alert';
-      alertBox.style.display = 'none';
       if (!txt) return;
       btn.disabled = true;
       btn.textContent = 'Отправляем...';
@@ -1505,7 +1510,6 @@
       btn.disabled = true;
       btn.textContent = '...';
       alertBox.className = 'alert';
-      alertBox.style.display = 'none';
 
       const fallbackCoords = {
         'красноярск': [56.0153, 92.8932],
